@@ -140,11 +140,20 @@ __global__ void duplicateWithKeys(
 		uint32_t off = (idx == 0) ? 0 : offsets[idx - 1];
     // Update unsorted arrays with Gaussian idx for every tile that
     // Gaussian touches
-    duplicateToTilesTouched(
+    uint32_t n = tiles_touched[idx];
+    uint32_t written = duplicateToTilesTouched(
         points_xy[idx], con_o[idx], grid, mult,
         idx, off, depths[idx],
         gaussian_keys_unsorted,
-        gaussian_values_unsorted);
+        gaussian_values_unsorted, n);
+    // Slots the write pass did not fill get the tile id one past the grid: it sorts
+    // behind every real tile and identifyTileRanges never uses it as an index.
+    uint64_t no_tile = ((uint64_t)(grid.x * grid.y)) << 32;
+    for (uint32_t k = written; k < n; k++)
+    {
+        gaussian_keys_unsorted[off + k] = no_tile;
+        gaussian_values_unsorted[off + k] = idx;
+    }
 	}
 }
 
@@ -152,7 +161,7 @@ __global__ void duplicateWithKeys(
 // the full sorted list. If yes, write start/end of this tile. 
 // Run once per instanced (duplicated) Gaussian ID.
 // This is built upon Speedy-Splat — many thanks for their excellent work.
-__global__ void identifyTileRanges(int L, uint64_t* point_list_keys, uint2* ranges)
+__global__ void identifyTileRanges(int L, uint64_t* point_list_keys, uint2* ranges, uint32_t num_tiles)
 {
 	auto idx = cg::this_grid().thread_rank();
 	if (idx >= L)
@@ -161,16 +170,20 @@ __global__ void identifyTileRanges(int L, uint64_t* point_list_keys, uint2* rang
 	// Read tile ID from key. Update start/end of tile range if at limit.
 	uint64_t key = point_list_keys[idx];
 	uint32_t currtile = key >> 32;
-	bool valid_tile = currtile != (uint32_t) -1;
+	bool valid_tile = currtile < num_tiles;
 
 	if (idx == 0)
-		ranges[currtile].x = 0;
+	{
+		if (valid_tile)
+			ranges[currtile].x = 0;
+	}
 	else
 	{
 		uint32_t prevtile = point_list_keys[idx - 1] >> 32;
 		if (currtile != prevtile)
 		{
-			ranges[prevtile].y = idx;
+			if (prevtile < num_tiles)
+				ranges[prevtile].y = idx;
 			if (valid_tile) 
 			ranges[currtile].x = idx;
 		}
@@ -418,7 +431,8 @@ std::tuple<int,int> CudaRasterizer::Rasterizer::forward(
 		identifyTileRanges << <(num_rendered + 255) / 256, 256 >> > (
 			num_rendered,
 			binningState.point_list_keys,
-			imgState.ranges);
+			imgState.ranges,
+			(uint32_t)(tile_grid.x * tile_grid.y));
 	CHECK_CUDA(, debug)
 
  	// bucket count

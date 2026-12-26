@@ -207,7 +207,8 @@ __device__ inline uint32_t processTiles(
     const dim3 grid, const bool isY,
     uint32_t idx, uint32_t off, float depth,
     uint64_t* gaussian_keys_unsorted,
-    uint32_t* gaussian_values_unsorted
+    uint32_t* gaussian_values_unsorted,
+    uint32_t limit
     )
 {
 
@@ -229,6 +230,7 @@ __device__ inline uint32_t processTiles(
     }
 
     uint32_t tiles_count = 0;
+    uint32_t written = 0;
     float2 intersect_min_line, intersect_max_line;
     float ellipse_min, ellipse_max;
     float min_line, max_line;
@@ -289,11 +291,15 @@ __device__ inline uint32_t processTiles(
             max(rect_min.y, (int)(ellipse_max / BLOCK_V + 1))
             );
 
-        tiles_count += max_tile_v - min_tile_v;
+        // An empty slice (max_tile_v <= min_tile_v) adds nothing. Adding the negative
+        // difference made the count smaller than the number of keys the loop below writes.
+        if (max_tile_v > min_tile_v)
+          tiles_count += max_tile_v - min_tile_v;
         // Only update keys array if it exists.
         if (gaussian_keys_unsorted != nullptr) {
           // Loop over tiles and add to keys array
-          for (int v = min_tile_v; v < max_tile_v; v++)
+          // Never write more keys than the count pass reserved for this Gaussian.
+          for (int v = min_tile_v; v < max_tile_v && written < limit; v++)
           {
             // For each tile that the Gaussian overlaps, emit a
             // key/value pair. The key is |  tile ID  |      depth      |,
@@ -306,13 +312,15 @@ __device__ inline uint32_t processTiles(
             gaussian_keys_unsorted[off] = key;
             gaussian_values_unsorted[off] = idx;
             off++;
+            written++;
           }
         }
         // Max line of this tile slice will be min lin of next tile slice
         intersect_min_line = intersect_max_line;
         min_line = max_line;
     }
-    return tiles_count;
+    // Count pass: number of tiles touched. Write pass: number of keys written.
+    return gaussian_keys_unsorted != nullptr ? written : tiles_count;
 }
 
 // This is built upon Speedy-Splat — many thanks for their excellent work.
@@ -320,7 +328,8 @@ __device__ inline uint32_t duplicateToTilesTouched(
     const float2 p, const float4 con_o, const dim3 grid, const float mult,
     uint32_t idx, uint32_t off, float depth,
     uint64_t* gaussian_keys_unsorted,
-    uint32_t* gaussian_values_unsorted
+    uint32_t* gaussian_values_unsorted,
+    uint32_t limit = 0
     )
 {
 
@@ -383,7 +392,8 @@ __device__ inline uint32_t duplicateToTilesTouched(
         grid, isY,
         idx, off, depth,
         gaussian_keys_unsorted,
-        gaussian_values_unsorted
+        gaussian_values_unsorted,
+        limit
     );
 }
 
